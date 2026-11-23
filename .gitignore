@@ -1,30 +1,39 @@
-/vendor/
-node_modules/
-npm-debug.log
-yarn-error.log
-
-# Laravel 4 specific
-bootstrap/compiled.php
-app/storage/
-
-# Laravel 5 & Lumen specific
-public/storage
-public/hot
-
-# Laravel 5 & Lumen specific with changed public path
-public_html/storage
-public_html/hot
-
-storage/*.key
-.env
-Homestead.yaml
-Homestead.json
-/.vagrant
-.phpunit.result.cache
-
+/vendor
+/node_modules
+/build
 /public/build
-/storage/pail
+/public/hot
+.env
 .env.backup
 .env.production
 .phpactor.json
+.phpunit.result.cache
+Homestead.json
+Homestead.yaml
 auth.json
+frankenphp
+worker.pid
+.supercache
+.DS_Store
+npm-debug.log
+yarn-error.log
+/storage/*.key
+/storage/framework/maintenance.php
+
+# Dépendances imbriquées
+node_modules/
+
+# Secrets et backups d'environnement (.env.bak-* n'était pas couvert)
+.env.*
+!.env.example
+client_secret_*.json
+*.pem
+*.key
+
+# Artefacts générés et caches
+/bootstrap/cache/*.php
+/storage/app/public/
+/storage/framework/
+/storage/logs/
+worker.pid
+*.pid
