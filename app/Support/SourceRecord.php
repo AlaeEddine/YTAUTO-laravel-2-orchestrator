@@ -59,6 +59,16 @@ class SourceRecord
         $text = strip_tags($text);
         $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
+        // Une URL d'annonce est un identifiant, pas de la prose : les
+        // heuristiques ci-dessous (ratio de lettres, découpe en phrases,
+        // limite 400 caractères) la COUPAIENT et rendaient le lien YouTube
+        // non cliquable. On la conserve donc intacte, jusqu'à 1000 chars.
+        if ($name === 'url') {
+            $url = trim(preg_replace('/\s+/u', ' ', $text) ?? $text);
+
+            return mb_substr($url, 0, 1000);
+        }
+
         // Le collecteur colle parfois le libellé « Salaire mensuel : » à la
         // ville ("KHENIFRA Salaire mensuel :"). Ce bruit finissait dans le
         // titre, la description ET les tags YouTube. On le retire ici, à la
