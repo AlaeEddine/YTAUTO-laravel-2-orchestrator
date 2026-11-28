@@ -47,10 +47,12 @@ class SelectionReader
             ->join($view.' as o', 'o.id', '=', 's.offer_id')
             ->whereDate('s.selection_date', $date->toDateString())
             ->whereIn('s.status', ['selected', 'consumed'])
+            ->orderByRaw('COALESCE(s.slot, 1) asc')
             ->orderBy('s.channel_code')
             ->get([
                 's.offer_id',
                 's.channel_code',
+                's.slot',
                 's.score',
                 's.offer_table',
                 'o.title',
@@ -90,6 +92,7 @@ class SelectionReader
             return (object) [
                 'offer_id' => (string) $row->offer_id,
                 'channel_code' => strtolower((string) $row->channel_code) === 'ar' ? 'ar' : 'fr',
+                'slot' => (int) ($row->slot ?? 1),
                 'score' => (float) $row->score,
                 'record' => $record,
             ];
