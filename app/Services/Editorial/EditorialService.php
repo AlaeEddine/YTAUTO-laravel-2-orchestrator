@@ -4,6 +4,7 @@ namespace App\Services\Editorial;
 
 use App\Models\EditorialConfig;
 use App\Models\LlmProvider;
+use App\Services\L6\RecommendationIntakeService;
 use App\Services\Llm\LlmException;
 use App\Services\Llm\LlmManager;
 use App\Services\Llm\StructuredOutput;
@@ -23,6 +24,7 @@ class EditorialService
         private readonly PromptComposer $composer,
         private readonly LlmManager $llm,
         private readonly ScriptAuditor $auditor,
+        private readonly ?RecommendationIntakeService $l6Intake = null,
     ) {}
 
     /**
@@ -40,6 +42,20 @@ class EditorialService
         $prompt = $this->composer->compose($template, $record, $config);
         $rules = $config->effectiveValidationRules();
         $auditEnabled = (bool) config('editorial.audit.enabled', true);
+
+        // L6 recommendations are ADVISORY prompt directives only. They are
+        // appended BEFORE the hard source/validator guards below, so a
+        // recommendation can never override a fact or a template rule.
+        $l6Used = [];
+        if ($this->l6Intake !== null) {
+            $l6 = $this->l6Intake->directivesFor($config);
+            if ($l6['directives'] !== []) {
+                $prompt .= "\n\n== L6 ACCEPTED RECOMMENDATIONS (ADVISORY ONLY) ==\n"
+                    .implode("\n", array_map(static fn (string $d): string => '- '.$d, $l6['directives']))
+                    ."\nNever break the source facts or the hard validation rules above.";
+                $l6Used = $l6['recommendations'];
+            }
+        }
 
         // The template asks for a salary hook. When the offer states no
         // salary, that hook makes the small model invent an amount, which
@@ -174,6 +190,7 @@ class EditorialService
                 'round' => $round,
                 'prompt_chars' => strlen($prompt),
                 'structured_keys' => array_keys($data),
+                'l6_recommendations' => $l6Used,
             ];
 
             $auditPenalty = $audit === null ? 0 : count($audit['violations']);

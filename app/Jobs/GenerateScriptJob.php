@@ -9,6 +9,7 @@ use App\Models\GeneratedScript;
 use App\Models\LlmProvider;
 use App\Models\PipelineRun;
 use App\Services\Editorial\EditorialService;
+use App\Services\L6\RecommendationIntakeService;
 use App\Services\Llm\LlmException;
 use App\Services\Pipeline\PipelineDispatcher;
 use App\Services\Pipeline\PipelineOrchestrator;
@@ -39,7 +40,7 @@ class GenerateScriptJob implements ShouldQueue
         public readonly ?string $token = null,
     ) {}
 
-    public function handle(EditorialService $editorial): void
+    public function handle(EditorialService $editorial, ?RecommendationIntakeService $l6Intake = null): void
     {
         $run = PipelineRun::lockForUpdate()->find($this->runId);
 
@@ -151,6 +152,27 @@ class GenerateScriptJob implements ShouldQueue
             'validation_report' => $result['validation_report'],
             'review_status' => ReviewStatus::Pending,
         ]);
+
+        // Traceabilite L6 -> script genere. L'echec du retour ne fait jamais
+        // echec la generation : il est journalise dans les events L2.
+        if ($l6Intake !== null) {
+            try {
+                $l6Intake->recordUsageFromResult(
+                    $run->id,
+                    $script->id,
+                    $result['language'],
+                    $result['generation_metadata']['l6_recommendations'] ?? []
+                );
+            } catch (\Throwable $e) {
+                \App\Models\PipelineEvent::log(
+                    $run->id,
+                    'generate_script',
+                    'warning',
+                    'Retour L6 non enregistre : '.$e->getMessage(),
+                    ['generated_script_id' => $script->id]
+                );
+            }
+        }
 
         // Hand over only if we still own the run: a stale generation must
         // not queue a validation for a script nobody is waiting for.

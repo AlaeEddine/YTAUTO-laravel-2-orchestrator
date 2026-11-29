@@ -21,3 +21,11 @@ use Illuminate\Support\Facades\Schedule;
 
 Schedule::command('pipeline:scan')->everyMinute()->withoutOverlapping();
 Schedule::command('pipeline:watchdog')->everyFiveMinutes()->withoutOverlapping();
+
+// Consommateur L6 : lecture seule, desactive par defaut. Aucune decision
+// automatique n'est prise ici : le pull ne fait qu'enregistrer et decider
+// explicitement via `l6:recommendations --accept/--reject`.
+Schedule::command('l6:recommendations --pull')
+    ->everyThirtyMinutes()
+    ->withoutOverlapping()
+    ->when(fn (): bool => (bool) config('l6_integration.enabled'));

@@ -19,6 +19,7 @@
         <a href="{{ route('llm.index') }}">LLM providers</a>
         <a href="{{ route('settings') }}">Settings</a>
         <a href="{{ route('history') }}">History</a>
+        <a href="{{ route('l6.recommendations') }}">L6 advice</a>
     </div>
 </nav>
 

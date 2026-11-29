@@ -28,6 +28,7 @@
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="PIPELINE_AUTO_ENABLED" value="true"/>
+        <env name="PIPELINE_CONTINUOUS_INTAKE" value="true"/>
         <env name="NARRATION_BASE_URL" value=""/>
     </php>
 </phpunit>
