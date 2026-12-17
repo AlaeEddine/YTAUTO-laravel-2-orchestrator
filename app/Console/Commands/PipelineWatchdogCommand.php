@@ -138,6 +138,20 @@ class PipelineWatchdogCommand extends Command
                     );
                 }
 
+                // Un run bloqué qui a épuisé son budget ne doit pas rester
+                // « en vol » pour toujours : il bloquait l'intake un-à-un
+                // (`submitting_narration` figé depuis 3 jours = plus aucune
+                // nouvelle offre générée). On le clôt proprement en échec,
+                // il devient terminal et le scan suivant repart.
+                if ($locked->status !== PipelineStatus::Failed
+                    && in_array($locked->status->value, PipelineStatus::busyStatuses(), true)) {
+                    $locked->forceFill([
+                        'status' => PipelineStatus::Failed,
+                        'error_message' => 'Watchdog: budget de reprise épuisé à l\'étape "'
+                            .($locked->current_step ?? 'unknown').'".',
+                    ])->save();
+                }
+
                 return false;
             }
 

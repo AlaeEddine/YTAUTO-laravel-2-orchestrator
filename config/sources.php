@@ -84,6 +84,30 @@ return [
          * synthèse, une vidéo après l'autre.
          */
         'continuous_intake' => env('PIPELINE_CONTINUOUS_INTAKE', true),
+
+        /*
+         * Anti-doublon « repost » : Rekrute republie la même annonce sous un
+         * nouvel id (Foundever Casablanca #407, #588, #835, #860…). Sans ce
+         * filtre, chaque republication produisait une vidéo quasi identique.
+         *
+         * Deux règles complémentaires, par variante (chaîne fr/ar) :
+         *  1. repost : même entreprise + ville + contrat + famille de métier
+         *     ET titres quasi identiques (le titre seul ne suffit pas, le
+         *     détail seul est trop large : CRIT publie plusieurs métiers
+         *     distincts dans la même famille) ;
+         *  2. repos éditorial : une même entreprise/ville n'est plus publiée
+         *     pendant `company_cooldown_days`, ce qui évite les séries
+         *     « Foundever, Foundever, Foundever ».
+         *
+         * Inactif si l'entreprise ou la ville manque : aucune offre légitime
+         * n'est jamais bloquée faute de donnée.
+         */
+        'duplicate_guard' => env('PIPELINE_DUPLICATE_GUARD', true),
+        'duplicate_window_days' => env('PIPELINE_DUPLICATE_WINDOW_DAYS', 21),
+        'duplicate_title_overlap' => env('PIPELINE_DUPLICATE_TITLE_OVERLAP', 0.45),
+        'company_cooldown_days' => env('PIPELINE_COMPANY_COOLDOWN_DAYS', 3),
+        // Candidats examinés pour trouver une offre réellement nouvelle.
+        'duplicate_probe' => env('PIPELINE_DUPLICATE_PROBE', 15),
     ],
 
 ];

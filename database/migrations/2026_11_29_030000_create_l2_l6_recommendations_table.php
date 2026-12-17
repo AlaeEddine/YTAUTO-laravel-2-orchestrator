@@ -21,7 +21,7 @@ return new class extends Migration
             $table->string('payload_hash', 64);
             $table->string('contract_version', 64);
             $table->timestamp('generated_at')->nullable();
-            $table->timestamp('received_at');
+            $table->timestamp('received_at')->useCurrent();
             $table->timestamp('expires_at')->nullable()->index();
             $table->string('decision', 16)->default('received'); // received|accepted|rejected|expired
             $table->text('decision_reason')->nullable();

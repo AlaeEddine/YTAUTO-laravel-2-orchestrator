@@ -63,6 +63,18 @@ final class ArabicTextNormalizer
         'tetouan' => 'تطوان',
         'sale' => 'سلا',
         'khenifra' => 'خنيفرا',
+        'dar bouazza' => 'دار بوعزة',
+        'darbouazza' => 'دار بوعزة',
+        'dar bouaza' => 'دار بوعزة',
+        'dar bouazza,' => 'دار بوعزة،',
+        'bouznika' => 'بوزنيقة',
+        'bouskoura' => 'بوسكورة',
+        'el jadida' => 'الجديدة',
+        'temara' => 'تمارة',
+        'témara' => 'تمارة',
+        'berrechid' => 'برشيد',
+        'settat' => 'سطات',
+        'mohammedia' => 'المحمدية',
     ];
 
     /** Glued preposition + city once the Cyrillic letters are Arabic. */
@@ -101,6 +113,11 @@ final class ArabicTextNormalizer
             return '';
         }
 
+        // Strip harakat/tashkeel before place matching: models often emit
+        // vocalised city names like بِكَاسٍablanca, which would miss the
+        // plain AR_PLACES keys. Tashkeel must not survive in scripts/titles.
+        $text = preg_replace('/[\x{0610}-\x{061A}\x{064B}-\x{065F}\x{0670}\x{06D6}-\x{06ED}]/u', '', $text) ?? $text;
+
         $text = strtr($text, self::CYRILLIC_TO_ARABIC);
 
         $keys = array_keys(self::PLACES);
@@ -121,6 +138,10 @@ final class ArabicTextNormalizer
         // The short form "دار البيضاء" must match the canonical name already
         // produced from Latin "Casablanca"; the lookbehind avoids "الالدار".
         $text = preg_replace('/(?<!ال)دار البيضاء/u', 'الدار البيضاء', $text) ?? $text;
+
+        // Mixed Arabic-prefix + Latin tail like بكاسablanca: normalize to the
+        // canonical Arabic city name. Run after latin pass to catch remnants.
+        $text = preg_replace('/ب?ِ?كَ?ا?سٍ?\s*ablanca/iu', 'بالدار البيضاء', $text) ?? $text;
 
         $text = strtr($text, self::NO_SALARY_PHRASES);
 

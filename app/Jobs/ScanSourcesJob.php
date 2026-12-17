@@ -10,6 +10,8 @@ use App\Models\ProcessingSetting;
 use App\Services\Pipeline\PipelineDispatcher;
 use App\Services\Pipeline\PipelineOrchestrator;
 use App\Services\Selection\SelectionReader;
+use App\Support\OfferIdentity;
+use App\Support\SourceRecord;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -17,6 +19,7 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -154,12 +157,24 @@ class ScanSourcesJob implements ShouldQueue
         // token: counting only token holders lets the scan start a second
         // offer while the first one has not even begun. A terminal run (or
         // awaiting review, which the watchdog never restarts) frees the slot.
+        //
+        // Un run qui n'a plus bougé depuis `stall_minutes` est mort (worker
+        // tué, budget de reprise épuisé) : il ne doit pas geler l'intake pour
+        // toujours. C'est ce qui bloquait toute nouvelle offre pendant 3 jours
+        // à cause de deux runs figés en `submitting_narration`.
+        $stallMinutes = max(1, (int) $settings->stall_minutes);
+
         $occupied = PipelineRun::whereNotIn('status', [
             PipelineStatus::Completed->value,
             PipelineStatus::Failed->value,
             PipelineStatus::Cancelled->value,
             PipelineStatus::AwaitingReview->value,
-        ])->exists();
+        ])
+            ->where(function ($query) use ($stallMinutes): void {
+                $query->whereNull('step_updated_at')
+                    ->orWhere('step_updated_at', '>=', now()->subMinutes($stallMinutes));
+            })
+            ->exists();
 
         if ($occupied) {
             return;
@@ -173,14 +188,33 @@ class ScanSourcesJob implements ShouldQueue
 
         $created = 0;
 
+        // On lit plusieurs candidats mais on n'en traite qu'UN : un repost
+        // de la même offre (même entreprise + ville + famille de métier) est
+        // écarté et le candidat suivant est examiné. C'est ce filtre qui
+        // empêchait de publier quatre vidéos Foundever Casablanca de suite.
+        $probe = max(1, (int) config('sources.selection.duplicate_probe', 15));
+
         // NEVER batch_size: one offer per scan, dispatched one job at a time.
-        foreach ($reader->readNewValidated(1) as $record) {
-            if (! $record instanceof \App\Support\SourceRecord || $record->sourceId === '') {
+        foreach ($reader->readNewValidated($probe) as $record) {
+            if (! $record instanceof SourceRecord || $record->sourceId === '') {
                 continue;
             }
 
+            $taken = false;
+
             foreach ($this->configsFor($record) as $config) {
                 $variant = strtolower((string) $config->language) ?: 'fr';
+
+                if ($this->isRepostOfRecentOffer($record, $variant)) {
+                    Log::info('pipeline: offre écartée (repost ou société déjà publiée récemment)', [
+                        'source' => $record->ref(),
+                        'variant' => $variant,
+                        'detail' => OfferIdentity::detailKey($record->fields),
+                        'company' => OfferIdentity::companyKey($record->fields),
+                    ]);
+
+                    continue;
+                }
 
                 $run = PipelineRun::firstOrCreate(
                     [
@@ -204,6 +238,7 @@ class ScanSourcesJob implements ShouldQueue
                     continue;
                 }
 
+                $taken = true;
                 $created++;
                 PipelineEvent::log(
                     $run->id,
@@ -212,6 +247,11 @@ class ScanSourcesJob implements ShouldQueue
                     'Offre #'.$record->sourceId.' prise automatiquement (une à la fois, sans sélection L4 en attente).'
                 );
                 PipelineDispatcher::generate($run->id);
+            }
+
+            // Une seule offre par scan : dès qu'elle est prise, on s'arrête.
+            if ($taken) {
+                break;
             }
         }
 
@@ -226,6 +266,136 @@ class ScanSourcesJob implements ShouldQueue
                 'created' => (int) ($result['created'] ?? 0) + $created,
             ]),
         ])->save();
+    }
+
+    /**
+     * Une offre est un repost quand une offre DÉJÀ traitée récemment partage
+     * la même identité métier (entreprise + ville + contrat + famille).
+     *
+     * Rekrute republie la même annonce sous un nouvel id ; sans ce filtre,
+     * chaque republication produisait une nouvelle vidéo quasi identique.
+     * Le garde-fou est inactif tant qu'entreprise, ville et famille ne sont
+     * pas toutes renseignées : aucune offre légitime n'est bloquée sur une
+     * donnée manquante.
+     */
+    private function isRepostOfRecentOffer(SourceRecord $record, string $variant): bool
+    {
+        if (! (bool) config('sources.selection.duplicate_guard', true)) {
+            return false;
+        }
+
+        $detail = OfferIdentity::detailKey($record->fields);
+        $company = OfferIdentity::companyKey($record->fields);
+
+        if ($detail === null && $company === null) {
+            return false;
+        }
+
+        $hardDays = max(1, (int) config('sources.selection.duplicate_window_days', 21));
+        $cooldownDays = max(0, (int) config('sources.selection.company_cooldown_days', 3));
+        $since = now()->subDays(max($hardDays, $cooldownDays));
+
+        // Un run par VARIANTE : la version arabe d'une offre ne doit jamais
+        // bloquer sa version française (et inversement). On exclut aussi
+        // l'offre elle-même pour ne pas la bloquer face à son propre run.
+        $runs = PipelineRun::query()
+            ->where('source_table', $record->table)
+            ->where('variant', $variant)
+            ->where('created_at', '>=', $since)
+            ->get(['source_id', 'created_at'])
+            ->filter(static fn (PipelineRun $run): bool => (string) $run->source_id !== $record->sourceId);
+
+        $runAt = [];
+
+        foreach ($runs as $run) {
+            $id = (string) $run->source_id;
+            $at = $run->created_at;
+
+            if ($at !== null && (! isset($runAt[$id]) || $at->greaterThan($runAt[$id]))) {
+                $runAt[$id] = $at;
+            }
+        }
+
+        if ($runAt === []) {
+            return false;
+        }
+
+        $idColumn = (string) config('sources.id_column', 'id');
+        $columns = [$idColumn];
+
+        foreach (OfferIdentity::FIELDS as $field) {
+            $column = (string) config('sources.field_map.'.$field, '');
+
+            if ($column !== '' && ! in_array($column, $columns, true)) {
+                $columns[] = $column;
+            }
+        }
+
+        $titleColumn = (string) config('sources.field_map.title', 'title');
+
+        if ($titleColumn !== '' && ! in_array($titleColumn, $columns, true)) {
+            $columns[] = $titleColumn;
+        }
+
+        if (count($columns) < 2) {
+            return false;
+        }
+
+        try {
+            $rows = DB::connection((string) config('sources.connection'))
+                ->table($record->table)
+                ->whereIn($idColumn, array_keys($runAt))
+                ->get($columns);
+        } catch (\Throwable $e) {
+            // Un schéma exotique ne doit jamais bloquer l'intake.
+            Log::warning('pipeline: dedupe des offres ignoré', ['error' => $e->getMessage()]);
+
+            return false;
+        }
+
+        $overlap = (float) config('sources.selection.duplicate_title_overlap', 0.45);
+        $cooldownSince = now()->subDays($cooldownDays);
+        $hardSince = now()->subDays($hardDays);
+
+        foreach ($rows as $row) {
+            $row = (array) $row;
+            $id = (string) ($row[$idColumn] ?? '');
+            $createdAt = $runAt[$id] ?? null;
+
+            if ($createdAt === null) {
+                continue;
+            }
+
+            $fields = [];
+
+            foreach (OfferIdentity::FIELDS as $field) {
+                $column = (string) config('sources.field_map.'.$field, '');
+                $fields[$field] = $column !== '' ? ($row[$column] ?? null) : null;
+            }
+
+            // 1) Même société + même ville dans la fenêtre de repos : on
+            //    laisse la main à une autre entreprise (jamais deux vidéos
+            //    Foundever à la suite sur la même chaîne).
+            if ($company !== null
+                && $cooldownDays > 0
+                && $createdAt->greaterThanOrEqualTo($cooldownSince)
+                && OfferIdentity::companyKey($fields) === $company) {
+                return true;
+            }
+
+            // 2) Même détail métier ET titre quasi identique : c'est un
+            //    repost de la même annonce. Le titre seul ne suffit pas
+            //    (Rekrute le réécrit) et le détail seul est trop large
+            //    (CRIT publie plusieurs métiers dans la même famille).
+            if ($detail !== null
+                && $createdAt->greaterThanOrEqualTo($hardSince)
+                && OfferIdentity::detailKey($fields) === $detail
+                && OfferIdentity::titleSimilarity($record->fields['title'] ?? null, $row[$titleColumn] ?? null) >= $overlap) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -277,6 +447,17 @@ class ScanSourcesJob implements ShouldQueue
 
                 if ($config === null) {
                     PipelineEvent::log(null, 'intake', 'skipped', "Aucune configuration éditoriale active pour la variante {$variant} (offre #{$selection->offer_id}).");
+
+                    continue;
+                }
+
+                if ($this->isRepostOfRecentOffer($selection->record, $variant)) {
+                    PipelineEvent::log(
+                        null,
+                        'intake',
+                        'skipped',
+                        "Offre #{$selection->offer_id} ({$variant}) écartée par l'anti-doublon : même société/ville déjà publiée récemment ou repost de la même annonce."
+                    );
 
                     continue;
                 }
@@ -364,6 +545,10 @@ class ScanSourcesJob implements ShouldQueue
                 $config = $this->configForVariant($selection->record, $variant);
 
                 if ($config === null) {
+                    continue;
+                }
+
+                if ($this->isRepostOfRecentOffer($selection->record, $variant)) {
                     continue;
                 }
 

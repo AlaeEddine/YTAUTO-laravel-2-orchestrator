@@ -19,7 +19,12 @@ use Illuminate\Support\Facades\Schedule;
 |
 */
 
-Schedule::command('pipeline:scan')->everyMinute()->withoutOverlapping();
+// Une seule vague par jour, apres la selection L4 de 04:00 (Casa) :
+// 4 videos (2 offres x FR/AR) generatees a 05:00, pas de boucle continue.
+Schedule::command('pipeline:scan')
+    ->dailyAt('05:00')
+    ->timezone('Africa/Casablanca')
+    ->withoutOverlapping();
 Schedule::command('pipeline:watchdog')->everyFiveMinutes()->withoutOverlapping();
 
 // Consommateur L6 : lecture seule, desactive par defaut. Aucune decision
